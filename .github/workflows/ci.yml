@@ -1,0 +1,64 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.12", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install
+        run: python --version
+      - name: Tests
+        run: python -m unittest discover -s tests -t .
+      - name: Demo
+        run: python splint.py --check samples/FINGER-M.json
+
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash  # bash -eo pipefail, so a failed render fails the step
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Unit tests
+        run: python -m unittest discover -s tests -t . -v
+      - name: Install OpenSCAD
+        run: sudo apt-get update && sudo apt-get install -y openscad xvfb
+      - run: openscad --version
+      - name: Render presets (STL, iso and side PNG) and check each bounding box
+        run: xvfb-run -a python splint.py 2>&1 | tee render-log.txt
+      - name: Mass estimate in a second material
+        run: python splint.py --mass out/WRIST-M.stl --material PETG | tee -a render-log.txt
+      - name: Fail if anything is missing
+        run: |
+          ls -la out
+          test "$(ls out/*.stl | wc -l)" -ge 6
+          test "$(ls out/*.png | wc -l)" -ge 12
+          for p in WRIST-S WRIST-M FINGER-M FINGER-TIP THUMB-M THUMB-L; do
+            test -s "out/${p}.stl"
+            for v in iso side; do test -s "out/${p}_${v}.png"; done
+          done
+          if grep -q "bbox" render-log.txt; then echo "bounding box check failed"; exit 1; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: renders
+          path: |
+            out/
+            render-log.txt
