@@ -1,5 +1,7 @@
 # splint-generator
 
+[![ci](https://github.com/andrew-myers-collab/splint-generator/actions/workflows/ci.yml/badge.svg)](https://github.com/andrew-myers-collab/splint-generator/actions/workflows/ci.yml)
+
 > **Demonstration only. This is not a medical device. Do not use it for patient care, fitting, or fabrication.**
 
 ## Problem
@@ -53,9 +55,7 @@ samples/invalid/VAL015_vents_overlap.json: 1 error(s)
   VAL015: vents overlap: pitch 11.8 < vent_diameter + 5
 ```
 
-CI renders (pending CI): the `render` job uploads `out/` as the `renders` artifact. Copy
-`WRIST-M_iso.png`, `FINGER-TIP_iso.png`, `THUMB-L_iso.png`, and `WRIST-M_side.png` into `docs/`
-to show them here.
+These images come from the `render` job of the GitHub Actions workflow (real OpenSCAD output).
 
 | WRIST-M | FINGER-TIP | THUMB-L |
 |---|---|---|
