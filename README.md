@@ -22,7 +22,9 @@ python splint.py --check samples/FINGER-M.json   # validate one set, print deriv
 python splint.py                                 # write presets/splint_presets.json, render if OpenSCAD exists
 python splint.py --only THUMB-M                  # render one preset
 python splint.py --mass out/WRIST-M.stl --material PETG
-python -m unittest discover -s tests -t .        # 36 tests, no OpenSCAD needed
+python splint.py --extra                         # extra demo sets: pad space, k ratio, joint collar
+python splint.py --check samples/invalid/VAL018_slot_cuts_floor.json
+python -m unittest discover -s tests -t .        # 55 tests, no OpenSCAD needed
 ```
 
 On Windows, use `py -3` in place of `python`. OpenSCAD 2021.01 renders the STL and PNG files. When
@@ -92,15 +94,30 @@ A set holds the common keys plus the keys of its own type only.
 | thumb_circumference | thumb | 45..90 | 65 |
 | thumb_abduction_angle | thumb | 20..60 | 40 |
 | thumb_forearm_length | thumb | 40..120 | 90 |
+| pad_thickness (optional) | all | 0..6 | 0 |
+| k_forearm (optional) | wrist | 0.50..1.00 | 0.75 |
+| k_wrist (optional) | wrist, thumb | 0.50..1.00 | 0.65 |
+| k_palm (optional) | wrist | 0.20..0.50 | 0.30 |
+| k_finger (optional) | finger | 0.50..1.00 | 0.90 |
+| k_thumb (optional) | thumb | 0.50..1.00 | 0.90 |
+| joint_collar (optional) | thumb | 0..10 | 0 |
 
 Presets (synthetic): WRIST-S, WRIST-M (defaults), FINGER-M (`samples/FINGER-M.json`), FINGER-TIP
 (closed tip), THUMB-M (defaults), THUMB-L (left, abduction 55).
+
+Optional keys can be left out. A missing optional key takes its default, and the default gives the
+old shape and the old expected bounding box. `presets/splint_presets.json` writes an optional key
+only when its value is not the default, so the six presets give the same file as before.
+
+Extra presets (synthetic, `--extra` only, written to `out/extra_presets.json`): WRIST-PAD (WRIST-M
+with pad_thickness 3), FINGER-FLAT (FINGER-M with k_finger 0.7), THUMB-L-COLLAR (THUMB-L with
+joint_collar 6). The six presets stay the default set.
 
 ## Validation rules
 
 Range checks run first. Cross checks run only when all range checks pass.
 L is the main section length: forearm_length (wrist), finger_length (finger), thumb_forearm_length (thumb).
-Ring width is the inner ring width, limb width + 2 x clearance.
+Ring width is the inner ring width, limb width + 2 x (clearance + pad_thickness).
 
 | ID | Rule |
 |---|---|
@@ -117,9 +134,10 @@ Ring width is the inner ring width, limb width + 2 x clearance.
 | VAL015 | Vents overlap: (L - 50) / (vent_count - 1) < vent_diameter + 5 |
 | VAL016 | vent_diameter > 0.4 x the smallest ring width |
 | VAL017 | Wrist: palm ring width < wrist ring width - 40 (unreal taper) |
+| VAL018 | A strap slot cuts the floor: `2 x trim_ratio x b(y) < 7 + strap_slot_height / 2` at a slot center y |
 
-`samples/invalid/` holds six sets with one planted defect each: VAL001, VAL004, VAL010, VAL011,
-VAL013, VAL015.
+`samples/invalid/` holds seven sets with one planted defect each: VAL001, VAL004, VAL010, VAL011,
+VAL013, VAL015, VAL018.
 
 ## Geometry and formulas
 
@@ -129,7 +147,8 @@ The shell is the volar part of an elliptic tube, kept below a trim plane.
 1. Ellipse from circumference C and k = depth / width (Ramanujan, solved for width):
    `width = C / (pi/2 * (3(1+k) - sqrt((3+k)(1+3k))))`, depth = k x width.
    k: forearm 0.75, wrist 0.65, palm 0.30 (palm width is a direct input), finger 0.90, thumb 0.90.
-   Inner semi-axes: a = width/2 + clearance, b = depth/2 + clearance.
+   The optional `k_<ring>` keys replace these values.
+   Inner semi-axes: a = width/2 + clearance + pad_thickness, b = depth/2 + clearance + pad_thickness.
 2. Section = outer body minus inner body, cut by the trim plane `z = -b + trim_ratio x 2b` of each
    ring. The outer body is the `hull()` of two thin elliptic discs with semi-axes a + wall, b + wall.
    The inner body is the same hull with semi-axes a, b, 0.01 mm longer at each open end.
@@ -148,6 +167,48 @@ The shell is the volar part of an elliptic tube, kept below a trim plane.
 6. Mass: signed tetrahedron volume of the STL / 1000 x density (g/cm3). Densities: PP 0.90,
    PA12 1.01, PLA 1.24, PETG 1.27, or `--density`.
 
+## Round 1 features
+
+Each feature has tests in `tests/test_round1.py`. Python checks run locally. The `.scad` parts and
+the real renders are verified only in the GitHub Actions `render` job (OpenSCAD 2021.01), which
+renders the extra presets with `python splint.py --extra` and checks each bounding box.
+
+### Strap slot above the floor (VAL018)
+
+For each slot center y, the inner semi-axis b(y) comes from linear interpolation between the two
+rings of the main section. The trim plane is `z_t = b (2 trim_ratio - 1)` and the slot bottom is
+`z_s = z_t - 6 - strap_slot_height / 2`. VAL018 fires when `z_s < -b(y) + 1`, which is
+`2 trim_ratio b(y) < 7 + strap_slot_height / 2`. The message names the y value:
+
+```
+samples/invalid/VAL018_slot_cuts_floor.json: 1 error(s)
+  VAL018: strap slot cuts the floor at y = 20.0
+```
+
+All six presets pass VAL018. A set with no strap slots has no VAL018 check.
+
+### Padding space (pad_thickness)
+
+`pad_thickness` (0..6 mm, default 0) adds to `clearance` in every ring, in `splint.py` and in
+`ring_wk` of `splint_shell.scad`. The expected box grows by 2 x pad in X for a wrist shell. VAL012
+and VAL016 use the padded ring widths. `--check` prints `pad space <value> mm` when the pad is above
+0. Example: WRIST-PAD has an expected envelope of 99 x 243 x 56 mm (WRIST-M: 93 x 242 x 53 mm).
+
+### Section shape ratio (k overrides)
+
+`k_forearm`, `k_wrist`, `k_finger`, `k_thumb` (0.50..1.00) and `k_palm` (0.20..0.50) replace the
+depth / width ratios in `K`. The circumference stays the same, so a lower k gives a wider, flatter
+ring and a lower Z envelope. FINGER-FLAT (k_finger 0.7) is 30 x 70 x 12 mm; FINGER-M is 28 x 70 x 14
+mm. A k key of another splint type is VAL001.
+
+### Joint collar for the thumb (joint_collar)
+
+`joint_collar` (0..10 mm, default 0, thumb only) adds the `hull()` of the first outer disc of the
+thumb tube and the same disc moved `joint_collar` mm back along the tube axis. The collar is cut by
+the trim plane, and the thumb and forearm inner bodies are subtracted from it. `expected_bbox` adds
+the four extreme points of the moved disc. Inside the published ranges these points stay inside the
+old box, so the expected box of THUMB-L-COLLAR equals the box of THUMB-L.
+
 ## Relation to parametric-orthosis-demo
 
 This project has the same structure and CLI shape as `parametric-orthosis-demo` (`afo.py`): a
@@ -158,13 +219,18 @@ one section builder instead of one foot-and-leg shell.
 
 ## Limits
 
-- Demonstration shells only. No fitting advice, padding, hinges, thermoforming, or scan input.
-- An ellipse is a coarse model of a limb section. The palm ring is a flat ellipse.
+- Demonstration shells only. No fitting advice, hinges, thermoforming, or scan input.
+  `pad_thickness` only leaves space; the shell has no pad body.
+- An ellipse is a coarse model of a limb section. The `k_<ring>` keys change the ratio, but each
+  section is still an ellipse. The palm ring is a flat ellipse.
 - VAL017 cannot fire inside the published ranges (palm_width 60 or more, wrist width 84 mm or less).
   The rule is kept and a test reaches it with a wider palm range.
-- The thumb tube joins the forearm section by overlap only. There is no fillet at the joint.
-- Validation does not check that a very low strap slot stays above the floor. The presets keep it there.
+- The thumb tube joins the forearm section by overlap, plus the optional straight `joint_collar`.
+  There is no fillet at the joint.
+- VAL018 checks the slot centers only. It uses the linear trim plane, the same as the slot cutter.
 - OpenSCAD 2021.01 features only. No `minkowski()`, so edges stay sharp.
+- The `.scad` parts of round 1 (pad, k, collar) were not rendered locally. Only the CI `render`
+  job checks them.
 
 ## Data
 

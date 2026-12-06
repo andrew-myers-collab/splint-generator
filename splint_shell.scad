@@ -15,6 +15,15 @@ side = "right";               // [right, left]
 wall_thickness = 3.0;         // [2:0.5:5]
 clearance = 2;                // [0:0.5:6]
 trim_ratio = 0.55;            // [0.5:0.01:0.7]
+// Space for padding inside the shell. Adds to clearance in every ring.
+pad_thickness = 0;            // [0:0.5:6]
+
+/* [Section shape ratio (depth / width)] */
+k_forearm = 0.75;             // [0.5:0.01:1]
+k_wrist = 0.65;               // [0.5:0.01:1]
+k_palm = 0.30;                // [0.2:0.01:0.5]
+k_finger = 0.90;              // [0.5:0.01:1]
+k_thumb = 0.90;               // [0.5:0.01:1]
 
 /* [Strap slots] */
 strap_slot_count = 2;         // [0:1:4]
@@ -44,6 +53,8 @@ thumb_length = 60;            // [40:1:90]
 thumb_circumference = 65;     // [45:1:90]
 thumb_abduction_angle = 40;   // [20:1:60]
 thumb_forearm_length = 90;    // [40:1:120]
+// Collar that extends the thumb tube this far back along its axis, into the forearm section.
+joint_collar = 0;             // [0:0.5:10]
 
 /* [View] */
 // Path of an STL file. When set, the file shows this STL only (splint.py uses it for PNG views).
@@ -62,7 +73,8 @@ assert(side == "right" || side == "left", "side must be right or left");
 function ell_width(c, k) = c / (PI / 2 * (3 * (1 + k) - sqrt((3 + k) * (1 + 3 * k))));
 
 // Inner semi-axes [a, b] of a ring from a limb width and k.
-function ring_wk(width, k) = [width / 2 + clearance, k * width / 2 + clearance];
+function ring_wk(width, k) = [width / 2 + clearance + pad_thickness,
+                              k * width / 2 + clearance + pad_thickness];
 function ring(c, k) = ring_wk(ell_width(c, k), k);
 
 // Trim plane height for a ring with inner semi-axis b.
@@ -133,30 +145,50 @@ module tip_cap(r, L) {
 }
 
 module wrist_shell() {
-    rf = ring(forearm_circumference, 0.75);
-    rw = ring(wrist_circumference, 0.65);
-    rp = ring_wk(palm_width, 0.30);
+    rf = ring(forearm_circumference, k_forearm);
+    rw = ring(wrist_circumference, k_wrist);
+    rp = ring_wk(palm_width, k_palm);
     L = forearm_length;
     section(rf, rw, [0, 0, 0], [L, 0, 0]) cutters(L, trim_z(rf), trim_z(rw), true);
     section(rw, rp, [L, 0, 0], [L, wrist_extension_angle, palm_length]);
 }
 
 module finger_shell() {
-    rp = ring(finger_circ_proximal, 0.90);
-    rd = ring(finger_circ_distal, 0.90);
+    rp = ring(finger_circ_proximal, k_finger);
+    rd = ring(finger_circ_distal, k_finger);
     L = finger_length;
     section(rp, rd, [0, 0, 0], [L, 0, 0]) cutters(L, trim_z(rp), trim_z(rd), false);
     if (tip_closed) tip_cap(rd, L);
 }
 
+// Frame of the thumb tube: start at the wrist end, radial side, turned by the abduction angle.
+module thumb_frame() {
+    translate([0.5 * ell_width(wrist_circumference, k_wrist), thumb_forearm_length, 0])
+        rotate([0, 0, -thumb_abduction_angle]) children();
+}
+
+// Joint collar: hull of the first outer thumb disc and the same disc moved joint_collar mm back,
+// kept below the trim plane, minus the thumb and forearm inner bodies.
+module thumb_collar(rw, rt, L) {
+    w = [wall_thickness, wall_thickness];
+    jc = joint_collar;
+    difference() {
+        thumb_frame() intersection() {
+            hull() { disc(rt + w, -jc, -jc + eps); disc(rt + w, 0, eps); }
+            hull() { slab(rt, -jc, -jc + eps); slab(rt, 0, eps); }
+        }
+        thumb_frame() hull() { disc(rt, -jc - eps, -jc); disc(rt, 0, eps); }
+        hull() { disc(rw, -eps, 0); disc(rw, L, L + eps); }
+    }
+}
+
 module thumb_shell() {
-    rw = ring(wrist_circumference, 0.65);
-    rt = ring(thumb_circumference, 0.90);
+    rw = ring(wrist_circumference, k_wrist);
+    rt = ring(thumb_circumference, k_thumb);
     L = thumb_forearm_length;
     section(rw, rw, [0, 0, 0], [L, 0, 0]) cutters(L, trim_z(rw), trim_z(rw), true);
-    translate([0.5 * ell_width(wrist_circumference, 0.65), L, 0])
-        rotate([0, 0, -thumb_abduction_angle])
-            section(rt, rt, [0, 0, 0], [thumb_length, 0, 0]);
+    thumb_frame() section(rt, rt, [0, 0, 0], [thumb_length, 0, 0]);
+    if (joint_collar > 0) thumb_collar(rw, rt, L);
 }
 
 module shell() {
