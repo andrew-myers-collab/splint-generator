@@ -75,6 +75,37 @@ TYPE_DEFAULTS = {
 # Depth / width ratio of each ring ellipse.
 K = {"forearm": 0.75, "wrist": 0.65, "palm": 0.30, "finger": 0.90, "thumb": 0.90}
 
+# Optional keys (round 1). A missing optional key takes its default; the default gives the old shape.
+RANGES.update({
+    "pad_thickness": (0, 6, "num"),
+    "k_forearm": (0.50, 1.00, "num"), "k_wrist": (0.50, 1.00, "num"),
+    "k_finger": (0.50, 1.00, "num"), "k_thumb": (0.50, 1.00, "num"),
+    "k_palm": (0.20, 0.50, "num"),
+    "joint_collar": (0, 10, "num"),
+})
+OPTIONAL_COMMON = {"pad_thickness": 0}
+OPTIONAL_TYPE = {
+    "wrist": {"k_forearm": K["forearm"], "k_wrist": K["wrist"], "k_palm": K["palm"]},
+    "finger": {"k_finger": K["finger"]},
+    "thumb": {"k_wrist": K["wrist"], "k_thumb": K["thumb"], "joint_collar": 0},
+}
+ALL_KEYS = ALL_KEYS.union(OPTIONAL_COMMON, *OPTIONAL_TYPE.values())
+
+
+def optional_defaults(splint_type):
+    """Return the optional keys of one splint type with their defaults."""
+    return {**OPTIONAL_COMMON, **OPTIONAL_TYPE.get(splint_type, {})}
+
+
+def opt(p, name):
+    """Value of an optional key, or its default when the set does not have it."""
+    return p.get(name, optional_defaults(p["splint_type"])[name])
+
+
+def kval(p, ring_name):
+    """Depth / width ratio of one ring: the k_<ring> override or the value in K."""
+    return opt(p, "k_" + ring_name)
+
 
 def defaults(splint_type):
     """Return the default parameter set of one splint type."""
@@ -99,6 +130,14 @@ PRESETS = {
                     vent_count=3, wrist_circumference=180, thumb_length=70,
                     thumb_circumference=75, thumb_abduction_angle=55, thumb_forearm_length=110),
 }
+
+# Extra demonstration sets for the round 1 keys. They render only with --extra.
+EXTRA_PRESETS = {
+    "WRIST-PAD": dict(PRESETS["WRIST-M"], pad_thickness=3),
+    "FINGER-FLAT": dict(PRESETS["FINGER-M"], k_finger=0.7),
+    "THUMB-L-COLLAR": dict(PRESETS["THUMB-L"], joint_collar=6),
+}
+EXTRA_PRESET_FILE = OUT_DIR / "extra_presets.json"
 
 # Typical handbook densities in g/cm3 for generic polymers.
 MATERIALS = {"PP": 0.90, "PA12": 1.01, "PLA": 1.24, "PETG": 1.27}
@@ -130,14 +169,14 @@ def widths(p):
     """Return the limb ellipse widths of a set, by ring name."""
     t = p["splint_type"]
     if t == "wrist":
-        return {"wrist": ellipse_width(p["wrist_circumference"], K["wrist"]),
-                "forearm": ellipse_width(p["forearm_circumference"], K["forearm"]),
+        return {"wrist": ellipse_width(p["wrist_circumference"], kval(p, "wrist")),
+                "forearm": ellipse_width(p["forearm_circumference"], kval(p, "forearm")),
                 "palm": p["palm_width"]}
     if t == "finger":
-        return {"proximal": ellipse_width(p["finger_circ_proximal"], K["finger"]),
-                "distal": ellipse_width(p["finger_circ_distal"], K["finger"])}
-    return {"wrist": ellipse_width(p["wrist_circumference"], K["wrist"]),
-            "thumb": ellipse_width(p["thumb_circumference"], K["thumb"])}
+        return {"proximal": ellipse_width(p["finger_circ_proximal"], kval(p, "finger")),
+                "distal": ellipse_width(p["finger_circ_distal"], kval(p, "finger"))}
+    return {"wrist": ellipse_width(p["wrist_circumference"], kval(p, "wrist")),
+            "thumb": ellipse_width(p["thumb_circumference"], kval(p, "thumb"))}
 
 
 def main_length(p):
@@ -152,21 +191,21 @@ def sections(p):
     r = inner semi-axes (a, b). place = (y0, x_angle, y1): move y0, turn about X, move y1.
     frame = (tx, ty, z_angle) applied after the placement, or None. Same order as the SCAD file.
     """
-    t, c = p["splint_type"], p["clearance"]
+    t, c = p["splint_type"], p["clearance"] + opt(p, "pad_thickness")
     w = widths(p)
     if t == "wrist":
-        rf = ring(w["forearm"], K["forearm"], c)
-        rw = ring(w["wrist"], K["wrist"], c)
-        rp = ring(w["palm"], K["palm"], c)
+        rf = ring(w["forearm"], kval(p, "forearm"), c)
+        rw = ring(w["wrist"], kval(p, "wrist"), c)
+        rp = ring(w["palm"], kval(p, "palm"), c)
         fl = p["forearm_length"]
         return [(rf, rw, (0, 0, 0), (fl, 0, 0), None),
                 (rw, rp, (fl, 0, 0), (fl, p["wrist_extension_angle"], p["palm_length"]), None)]
     if t == "finger":
-        rp = ring(w["proximal"], K["finger"], c)
-        rd = ring(w["distal"], K["finger"], c)
+        rp = ring(w["proximal"], kval(p, "finger"), c)
+        rd = ring(w["distal"], kval(p, "finger"), c)
         return [(rp, rd, (0, 0, 0), (p["finger_length"], 0, 0), None)]
-    rw = ring(w["wrist"], K["wrist"], c)
-    rt = ring(w["thumb"], K["thumb"], c)
+    rw = ring(w["wrist"], kval(p, "wrist"), c)
+    rt = ring(w["thumb"], kval(p, "thumb"), c)
     fl = p["thumb_forearm_length"]
     frame = (0.5 * w["wrist"], fl, -p["thumb_abduction_angle"])
     return [(rw, rw, (0, 0, 0), (fl, 0, 0), None),
@@ -206,6 +245,12 @@ def ring_points(p):
     if p["splint_type"] == "finger" and p["tip_closed"]:
         a = sections(p)[0][1][0]
         pts.append((0, p["finger_length"] + a + wall, 0))  # tip of the half dome
+    if p["splint_type"] == "thumb" and opt(p, "joint_collar") > 0:
+        # Collar: the first outer disc of the thumb tube, moved joint_collar mm back on the tube axis.
+        (a, b), _, _, _, frame = sections(p)[1]
+        y = -opt(p, "joint_collar")
+        for x, z in ((a + wall, 0), (-(a + wall), 0), (0, -(b + wall)), (0, trim_z(b, ratio))):
+            pts.append(to_world((x, y, z), (0, 0, 0), frame))
     return pts
 
 
@@ -253,6 +298,8 @@ def derived(p):
                    + (trim_z(rings[1][1], p["trim_ratio"]) - trim_z(rings[0][1], p["trim_ratio"]))
                    * y / d["main_length"] - 6 for y in d["slot_centers"]]
     d["vent_centers"] = vent_centers(p)
+    if opt(p, "pad_thickness") > 0:
+        d["pad_space"] = opt(p, "pad_thickness")
     lo, hi = expected_bbox(p)
     d["bbox_min"], d["bbox_max"] = lo, hi
     d["envelope"] = tuple(hi[i] - lo[i] for i in range(3))
@@ -261,11 +308,32 @@ def derived(p):
 
 # ---------------------------------------------------------------- validation
 
+def _value_error(name, v):
+    """Return the range error of one present key, or None."""
+    if name in CHOICES:
+        options = CHOICES[name]
+        if not any(v is o if isinstance(o, bool) else (v == o and isinstance(v, str))
+                   for o in options):
+            return f"VAL005: {name}: {v!r} is not one of {', '.join(map(str, options))}"
+        return None
+    lo, hi, kind = RANGES[name]
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+        return f"VAL003: {name}: not a number ({v!r})"
+    if kind == "int" and v != int(v):
+        return f"VAL003: {name}: must be a whole number ({v})"
+    if not lo <= v <= hi:
+        return f"VAL004: {name}: {v} is outside {lo}..{hi}"
+    if kind == "half" and v * 2 != int(v * 2):
+        return f"VAL004: {name}: {v} is not on the 0.5 step"
+    return None
+
+
 def _range_errors(p):
     errors = []
     t = p.get("splint_type")
     t_ok = t in TYPES
-    allowed = set(COMMON_KEYS) | (set(TYPE_KEYS[t]) if t_ok else ALL_KEYS)
+    optional = optional_defaults(t) if t_ok else {}
+    allowed = set(COMMON_KEYS) | set(optional) | (set(TYPE_KEYS[t]) if t_ok else ALL_KEYS)
     for name in sorted(set(p) - allowed):
         if name in ALL_KEYS:
             errors.append(f"VAL001: {name}: not a key of splint_type {t}")
@@ -276,22 +344,13 @@ def _range_errors(p):
         if name not in p:
             errors.append(f"VAL002: {name}: missing")
             continue
-        v = p[name]
-        if name in CHOICES:
-            options = CHOICES[name]
-            if not any(v is o if isinstance(o, bool) else (v == o and isinstance(v, str))
-                       for o in options):
-                errors.append(f"VAL005: {name}: {v!r} is not one of {', '.join(map(str, options))}")
-            continue
-        lo, hi, kind = RANGES[name]
-        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
-            errors.append(f"VAL003: {name}: not a number ({v!r})")
-        elif kind == "int" and v != int(v):
-            errors.append(f"VAL003: {name}: must be a whole number ({v})")
-        elif not lo <= v <= hi:
-            errors.append(f"VAL004: {name}: {v} is outside {lo}..{hi}")
-        elif kind == "half" and v * 2 != int(v * 2):
-            errors.append(f"VAL004: {name}: {v} is not on the 0.5 step")
+        err = _value_error(name, p[name])
+        if err:
+            errors.append(err)
+    for name in optional:  # optional keys: no VAL002 when missing
+        err = _value_error(name, p[name]) if name in p else None
+        if err:
+            errors.append(err)
     return errors
 
 
@@ -330,7 +389,18 @@ def validate(p):
         if palm_ring < wrist_ring - 40:
             errors.append(f"VAL017: palm ring width {palm_ring:.1f} is less than wrist ring width "
                           f"- 40 ({wrist_ring - 40:.1f})")
+    for y in d["slot_centers"]:
+        if slot_cuts_floor(p, y):
+            errors.append(f"VAL018: strap slot cuts the floor at y = {y:.1f}")
     return errors
+
+
+def slot_cuts_floor(p, y):
+    """True when the strap slot at y comes closer than 1 mm to the inner floor (z = -b)."""
+    r0, r1 = sections(p)[0][:2]
+    b = r0[1] + (r1[1] - r0[1]) * y / main_length(p)  # inner semi-axis, linear between the rings
+    z_slot = trim_z(b, p["trim_ratio"]) - 6 - p["strap_slot_height"] / 2
+    return z_slot < -b + 1
 
 
 # ---------------------------------------------------------------- files
@@ -348,8 +418,12 @@ def write_presets(path=PRESET_FILE, presets=None):
         errs = validate(p)
         if errs:
             raise ValueError(f"preset {name} is invalid: {errs}")
+    def keep(p, k, v):  # write an optional key only when it is not its default
+        o = optional_defaults(p["splint_type"])
+        return k not in o or v != o[k]
     data = {"fileFormatVersion": "1",
-            "parameterSets": {n: {k: _scad_value(v) for k, v in p.items()} for n, p in presets.items()}}
+            "parameterSets": {n: {k: _scad_value(v) for k, v in p.items() if keep(p, k, v)}
+                              for n, p in presets.items()}}
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
@@ -468,11 +542,11 @@ def _run(cmd, out):
     return True
 
 
-def render_one(exe, name, p, material, density):
+def render_one(exe, name, p, material, density, preset_file=PRESET_FILE):
     """Render the STL and two PNG views of one preset. Return a list of problems."""
     OUT_DIR.mkdir(exist_ok=True)
     stl = OUT_DIR / f"{name}.stl"
-    if not _run(stl_command(exe, name, stl), stl):
+    if not _run(stl_command(exe, name, stl, preset_file), stl):
         return ["no STL"]
     problems = check_stl(stl, p)
     for view in VIEWS:
@@ -525,7 +599,7 @@ def cmd_check(path):
         return 1
     print(f"{path}: valid {p['splint_type']} set ({p['side']})")
     for k, v in derived(p).items():
-        print(f"  {k}: {_fmt(v)}")
+        print(f"  pad space {v:g} mm" if k == "pad_space" else f"  {k}: {_fmt(v)}")
     return 0
 
 
@@ -547,6 +621,8 @@ def main(argv=None):
                     help="material for the mass estimate (default PP)")
     ap.add_argument("--density", type=float, metavar="G_CM3", help="density in g/cm3; overrides --material")
     ap.add_argument("--only", metavar="NAME", help="render one preset only")
+    ap.add_argument("--extra", action="store_true",
+                    help="use the extra demonstration presets (pad, k ratio, joint collar) in place of the six")
     try:
         args = ap.parse_args(argv)
     except SystemExit as exc:
@@ -558,8 +634,9 @@ def main(argv=None):
         material, density = "custom", args.density
     else:
         material, density = args.material, MATERIALS[args.material]
-    if args.only is not None and args.only not in PRESETS:
-        print(f"Unknown preset {args.only}. Choose from: {', '.join(PRESETS)}")
+    presets = EXTRA_PRESETS if args.extra else PRESETS
+    if args.only is not None and args.only not in presets:
+        print(f"Unknown preset {args.only}. Choose from: {', '.join(presets)}")
         return 2
 
     print(BANNER)
@@ -568,11 +645,17 @@ def main(argv=None):
     if args.mass:
         return cmd_mass(args.mass, material, density)
 
-    path = write_presets()
-    print(f"Wrote {path.relative_to(HERE).as_posix()} ({len(PRESETS)} synthetic presets, all valid)")
-    names = [args.only] if args.only else list(PRESETS)
+    if args.extra:
+        preset_file = write_presets(EXTRA_PRESET_FILE, EXTRA_PRESETS)
+        print(f"Wrote {preset_file.relative_to(HERE).as_posix()} "
+              f"({len(EXTRA_PRESETS)} extra synthetic presets, all valid)")
+    else:
+        preset_file = write_presets()
+        print(f"Wrote {preset_file.relative_to(HERE).as_posix()} "
+              f"({len(PRESETS)} synthetic presets, all valid)")
+    names = [args.only] if args.only else list(presets)
     for name in names:
-        print(summary(name, PRESETS[name]))
+        print(summary(name, presets[name]))
     exe = find_openscad()
     if exe is None:
         print("OpenSCAD was not found on this computer. No PNG or STL was rendered.")
@@ -581,7 +664,7 @@ def main(argv=None):
     print(f"Rendering with {exe}")
     ok = True
     for name in names:
-        ok = not render_one(exe, name, PRESETS[name], material, density) and ok
+        ok = not render_one(exe, name, presets[name], material, density, preset_file) and ok
     return 0 if ok else 1
 
 
